@@ -1,0 +1,777 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate project files
+        run: |
+          set -e
+          mkdir -p proj
+          cd proj
+          cat > 'settings.gradle.kts' <<'__END_OF_FILE_0__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "TapTranslateMM"
+          include(":app")
+          __END_OF_FILE_0__
+          cat > 'build.gradle.kts' <<'__END_OF_FILE_1__'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          __END_OF_FILE_1__
+          cat > 'gradle.properties' <<'__END_OF_FILE_2__'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          __END_OF_FILE_2__
+          mkdir -p 'app'
+          cat > 'app/build.gradle.kts' <<'__END_OF_FILE_3__'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.taptranslatemm"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.example.taptranslatemm"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.activity:activity-ktx:1.9.3")
+              // စာဖတ်ခြင်း (OCR) - ဖုန်းထဲမှာပဲ အလုပ်လုပ်သည် (လက်တင်စာလုံး: English စသည်)
+              implementation("com.google.mlkit:text-recognition:16.0.1")
+          }
+          __END_OF_FILE_3__
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'__END_OF_FILE_4__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <!-- Android 11+ မှာ အသံထွက်စနစ် (TTS) ကို တွေ့ဖို့ လိုသည် -->
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Tap Translate MM"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          __END_OF_FILE_4__
+          mkdir -p 'app/src/main/java/com/example/taptranslatemm'
+          cat > 'app/src/main/java/com/example/taptranslatemm/MainActivity.kt' <<'__END_OF_FILE_5__'
+          package com.example.taptranslatemm
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.result.contract.ActivityResultContracts
+
+          class MainActivity : ComponentActivity() {
+
+              private val projectionLauncher =
+                  registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                      val data = res.data
+                      if (res.resultCode == RESULT_OK && data != null) {
+                          val i = Intent(this, OverlayService::class.java)
+                              .putExtra(OverlayService.EXTRA_CODE, res.resultCode)
+                              .putExtra(OverlayService.EXTRA_DATA, data)
+                          startForegroundService(i)
+                          Toast.makeText(
+                              this,
+                              "စတင်ပြီ။ ဂိမ်းကိုဖွင့်ပြီး 🌐 ခလုတ်ကို နှိပ်ပါ",
+                              Toast.LENGTH_LONG
+                          ).show()
+                          moveTaskToBack(true)
+                      } else {
+                          Toast.makeText(this, "ဖန်သားပြင်ဖမ်းခွင့် မပေးထားပါ", Toast.LENGTH_LONG).show()
+                      }
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val dp = resources.displayMetrics.density
+                  val pad = (24 * dp).toInt()
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setPadding(pad, pad * 2, pad, pad)
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "Tap Translate MM"
+                      textSize = 26f
+                      gravity = Gravity.CENTER
+                  }
+
+                  val help = TextView(this).apply {
+                      text = "ဂိမ်းထဲက စာတွေကို မြန်မာလို ဘာသာပြန်ပြီး အသံထွက်ဖတ်ပေးမယ့် app ပါ။\n\n" +
+                          "၁။ \"စတင်မည်\" ကို နှိပ်ပါ။\n" +
+                          "၂။ တောင်းတဲ့ ခွင့်ပြုချက်တွေကို ခွင့်ပြုပေးပါ။\n" +
+                          "၃။ ဂိမ်းကို ဖွင့်ပါ။ ဖန်သားပြင်ပေါ်က 🌐 ခလုတ်ကို နှိပ်ရင် " +
+                          "စာကိုဖတ်၊ ဘာသာပြန်ပြီး အသံထွက်ဖတ်ပေးမယ်။\n" +
+                          "၄။ 🌐 ခလုတ်ကို ဆွဲရွှေ့လို့ရတယ်။\n\n" +
+                          "ရပ်ချင်ရင် \"ရပ်မည်\" ကို နှိပ်ပါ။"
+                      textSize = 17f
+                      setPadding(0, pad, 0, pad)
+                  }
+
+                  val startBtn = Button(this).apply {
+                      text = "စတင်မည်"
+                      setOnClickListener { start() }
+                  }
+                  val stopBtn = Button(this).apply {
+                      text = "ရပ်မည်"
+                      setOnClickListener {
+                          startService(
+                              Intent(this@MainActivity, OverlayService::class.java)
+                                  .setAction(OverlayService.ACTION_STOP)
+                          )
+                      }
+                  }
+
+                  root.addView(title)
+                  root.addView(help)
+                  root.addView(startBtn)
+                  root.addView(stopBtn)
+                  setContentView(root)
+
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+              }
+
+              private fun start() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(
+                          this,
+                          "\"အခြား app များပေါ်တွင် ပြသခွင့်\" ကို ဖွင့်ပေးပြီး ပြန်လာပါ",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                      return
+                  }
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  projectionLauncher.launch(mpm.createScreenCaptureIntent())
+              }
+          }
+          __END_OF_FILE_5__
+          mkdir -p 'app/src/main/java/com/example/taptranslatemm'
+          cat > 'app/src/main/java/com/example/taptranslatemm/OverlayService.kt' <<'__END_OF_FILE_6__'
+          package com.example.taptranslatemm
+
+          import android.annotation.SuppressLint
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.Image
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.speech.tts.TextToSpeech
+          import android.util.DisplayMetrics
+          import android.view.Display
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.text.TextRecognition
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+          import java.util.Locale
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+
+          /**
+           * ဖန်သားပြင်ပေါ် မျောနေတဲ့ 🌐 ခလုတ်ကို ပြပေးသည်။
+           * နှိပ်လိုက်ရင် -> screenshot ယူ -> စာဖတ် (OCR) -> မြန်မာလိုပြန် -> အသံထွက်ဖတ်
+           */
+          class OverlayService : Service() {
+
+              companion object {
+                  const val ACTION_STOP = "com.example.taptranslatemm.STOP"
+                  const val EXTRA_CODE = "code"
+                  const val EXTRA_DATA = "data"
+                  private const val CHANNEL_ID = "tap_translate_mm"
+              }
+
+              private lateinit var wm: WindowManager
+              private val handler = Handler(Looper.getMainLooper())
+              private val io = Executors.newSingleThreadExecutor()
+
+              // ဖန်သားပြင်ဖမ်းခြင်း
+              private var projection: MediaProjection? = null
+              private var projectionCallback: MediaProjection.Callback? = null
+              private var virtualDisplay: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private var capW = 0
+              private var capH = 0
+              private var capDpi = 0
+              private var lastBitmap: Bitmap? = null
+
+              // UI
+              private var button: TextView? = null
+              private var panel: View? = null
+              private var panelText: TextView? = null
+              private var speakBtn: Button? = null
+              private var lastTranslation = ""
+
+              // အသံ
+              private var tts: TextToSpeech? = null
+              private var ttsReady = false
+
+              private val recognizer by lazy {
+                  TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  createChannel()
+                  initTts()
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  startAsForeground()
+
+                  val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
+                  val data = intent?.let { readDataExtra(it) }
+                  if (data == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  if (projection == null) {
+                      val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                      val p = mpm.getMediaProjection(code, data)
+                      val cb = object : MediaProjection.Callback() {
+                          override fun onStop() {
+                              handler.post { stopSelf() }
+                          }
+                      }
+                      p.registerCallback(cb, handler)
+                      projection = p
+                      projectionCallback = cb
+                      startCapture()
+                      showButton()
+                  }
+                  return START_NOT_STICKY
+              }
+
+              @Suppress("DEPRECATION")
+              private fun readDataExtra(intent: Intent): Intent? =
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                  } else {
+                      intent.getParcelableExtra(EXTRA_DATA)
+                  }
+
+              // ---------------------------------------------------------------- notification
+
+              private fun createChannel() {
+                  val ch = NotificationChannel(CHANNEL_ID, "Tap Translate MM", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+              }
+
+              @Suppress("DEPRECATION")
+              private fun startAsForeground() {
+                  val stopIntent = PendingIntent.getService(
+                      this, 0,
+                      Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n = Notification.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentTitle("Tap Translate MM အလုပ်လုပ်နေသည်")
+                      .setContentText("🌐 ခလုတ်ကို နှိပ်ပြီး ဘာသာပြန်ပါ")
+                      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "ရပ်မည်", stopIntent)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              // ---------------------------------------------------------------- screen capture
+
+              @Suppress("DEPRECATION")
+              private fun updateMetrics(): Boolean {
+                  val dm = DisplayMetrics()
+                  val display = (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+                      .getDisplay(Display.DEFAULT_DISPLAY)
+                  display.getRealMetrics(dm)
+                  val changed = dm.widthPixels != capW || dm.heightPixels != capH
+                  capW = dm.widthPixels
+                  capH = dm.heightPixels
+                  capDpi = dm.densityDpi
+                  return changed
+              }
+
+              private fun startCapture() {
+                  updateMetrics()
+                  val r = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+                  reader = r
+                  virtualDisplay = projection!!.createVirtualDisplay(
+                      "tap-translate-capture", capW, capH, capDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                      r.surface, null, handler
+                  )
+              }
+
+              /** ဖုန်းကို လှည့်ထားရင် (ဥပမာ ဂိမ်းက landscape) ဖမ်းမယ့် အရွယ်အစားကို ပြင်သည် */
+              private fun ensureSize(): Boolean {
+                  if (!updateMetrics()) return false
+                  reader?.close()
+                  val r = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+                  reader = r
+                  virtualDisplay?.resize(capW, capH, capDpi)
+                  virtualDisplay?.surface = r.surface
+                  lastBitmap = null
+                  return true
+              }
+
+              private fun onTap() {
+                  hidePanel()
+                  button?.visibility = View.INVISIBLE // screenshot ထဲ ခလုတ်မပါအောင်
+                  val resized = ensureSize()
+                  handler.postDelayed({ grab(0) }, if (resized) 600L else 200L)
+              }
+
+              private fun grab(attempt: Int) {
+                  val img = try {
+                      reader?.acquireLatestImage()
+                  } catch (e: Exception) {
+                      null
+                  }
+                  if (img != null) {
+                      lastBitmap = toBitmap(img)
+                      img.close()
+                  }
+                  // ဖန်သားပြင် မပြောင်းရင် frame အသစ်မလာတာမို့ ကြိုမှတ်ထားတဲ့ ပုံကို သုံးသည်
+                  val bmp = lastBitmap
+                  if (bmp == null) {
+                      if (attempt < 10) {
+                          handler.postDelayed({ grab(attempt + 1) }, 200L)
+                      } else {
+                          button?.visibility = View.VISIBLE
+                          showPanel(
+                              "ဖန်သားပြင်ကို မဖမ်းနိုင်ပါ။ (ဂိမ်းတချို့က screenshot ကို ပိတ်ထားတတ်ပါတယ်)",
+                              false
+                          )
+                      }
+                      return
+                  }
+                  button?.visibility = View.VISIBLE
+                  runOcr(bmp)
+              }
+
+              private fun toBitmap(image: Image): Bitmap {
+                  val plane = image.planes[0]
+                  val pixelStride = plane.pixelStride
+                  val rowPadding = plane.rowStride - pixelStride * image.width
+                  val padded = Bitmap.createBitmap(
+                      image.width + rowPadding / pixelStride, image.height, Bitmap.Config.ARGB_8888
+                  )
+                  padded.copyPixelsFromBuffer(plane.buffer)
+                  if (rowPadding == 0) return padded
+                  val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+                  padded.recycle()
+                  return cropped
+              }
+
+              // ---------------------------------------------------------------- OCR + translate + speak
+
+              private fun runOcr(bmp: Bitmap) {
+                  showPanel("စာဖတ်နေသည်…", false)
+                  recognizer.process(InputImage.fromBitmap(bmp, 0))
+                      .addOnSuccessListener { result ->
+                          val text = result.textBlocks
+                              .joinToString("\n") { block -> block.lines.joinToString(" ") { it.text } }
+                              .trim()
+                          if (text.isEmpty()) showPanel("စာ မတွေ့ပါ", false) else translate(text)
+                      }
+                      .addOnFailureListener { showPanel("စာဖတ်လို့ မရပါ: ${it.message}", false) }
+              }
+
+              private fun translate(text: String) {
+                  showPanel("ဘာသာပြန်နေသည်…", false)
+                  io.execute {
+                      val out = try {
+                          Translator.toBurmese(text)
+                      } catch (e: Exception) {
+                          null
+                      }
+                      handler.post {
+                          if (out.isNullOrBlank()) {
+                              showPanel("ဘာသာပြန်မရပါ။ အင်တာနက် စစ်ကြည့်ပါ။", false)
+                          } else {
+                              lastTranslation = out
+                              showPanel(out, true)
+                              speak(out)
+                          }
+                      }
+                  }
+              }
+
+              private fun initTts() {
+                  tts = TextToSpeech(this) { status ->
+                      if (status == TextToSpeech.SUCCESS) {
+                          val r = tts?.setLanguage(Locale.forLanguageTag("my-MM"))
+                          ttsReady = r != null &&
+                              r != TextToSpeech.LANG_MISSING_DATA &&
+                              r != TextToSpeech.LANG_NOT_SUPPORTED
+                      }
+                  }
+              }
+
+              private fun speak(text: String) {
+                  if (!ttsReady) {
+                      Toast.makeText(
+                          this,
+                          "မြန်မာအသံ မရှိသေးပါ။ Settings > Text-to-speech မှာ Google TTS ကို မြန်မာဘာသာ ထည့်ပါ",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      return
+                  }
+                  tts?.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, "tap-translate")
+              }
+
+              // ---------------------------------------------------------------- overlay UI
+
+              @SuppressLint("ClickableViewAccessibility")
+              private fun showButton() {
+                  val dp = resources.displayMetrics.density
+                  val size = (56 * dp).toInt()
+                  val lp = WindowManager.LayoutParams(
+                      size, size,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = (12 * dp).toInt()
+                      y = (160 * dp).toInt()
+                  }
+                  val b = TextView(this).apply {
+                      text = "🌐"
+                      textSize = 24f
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(0xCC2962FF.toInt())
+                      }
+                  }
+                  b.setOnTouchListener(object : View.OnTouchListener {
+                      private var startX = 0
+                      private var startY = 0
+                      private var downX = 0f
+                      private var downY = 0f
+                      private var moved = false
+
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> {
+                                  startX = lp.x
+                                  startY = lp.y
+                                  downX = e.rawX
+                                  downY = e.rawY
+                                  moved = false
+                              }
+                              MotionEvent.ACTION_MOVE -> {
+                                  val dx = (e.rawX - downX).toInt()
+                                  val dy = (e.rawY - downY).toInt()
+                                  if (abs(dx) > 12 || abs(dy) > 12) moved = true
+                                  if (moved) {
+                                      lp.x = startX + dx
+                                      lp.y = startY + dy
+                                      wm.updateViewLayout(v, lp)
+                                  }
+                              }
+                              MotionEvent.ACTION_UP -> if (!moved) onTap()
+                          }
+                          return true
+                      }
+                  })
+                  wm.addView(b, lp)
+                  button = b
+              }
+
+              private fun showPanel(msg: String, canSpeak: Boolean) {
+                  if (panel == null) buildPanel()
+                  panelText?.text = msg
+                  speakBtn?.visibility = if (canSpeak) View.VISIBLE else View.GONE
+              }
+
+              private fun buildPanel() {
+                  val dp = resources.displayMetrics.density
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+                      background = GradientDrawable().apply {
+                          setColor(0xE6111111.toInt())
+                          cornerRadius = 16 * dp
+                      }
+                  }
+                  val tv = TextView(this).apply {
+                      setTextColor(Color.WHITE)
+                      textSize = 18f
+                      setLineSpacing(0f, 1.25f)
+                  }
+                  val scroll = MaxHeightScrollView(this, (capH * 0.4).toInt()).apply { addView(tv) }
+
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.END
+                  }
+                  val speak = Button(this).apply {
+                      text = "🔊 ဖတ်ပြ"
+                      setOnClickListener { speak(lastTranslation) }
+                  }
+                  val close = Button(this).apply {
+                      text = "ပိတ်မည်"
+                      setOnClickListener { hidePanel() }
+                  }
+                  row.addView(speak)
+                  row.addView(close)
+                  root.addView(scroll)
+                  root.addView(row)
+
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.BOTTOM
+                      y = (16 * dp).toInt()
+                  }
+                  wm.addView(root, lp)
+                  panel = root
+                  panelText = tv
+                  speakBtn = speak
+              }
+
+              private fun hidePanel() {
+                  tts?.stop()
+                  panel?.let {
+                      try {
+                          wm.removeView(it)
+                      } catch (_: Exception) {
+                      }
+                  }
+                  panel = null
+                  panelText = null
+                  speakBtn = null
+              }
+
+              override fun onDestroy() {
+                  hidePanel()
+                  button?.let {
+                      try {
+                          wm.removeView(it)
+                      } catch (_: Exception) {
+                      }
+                  }
+                  button = null
+                  virtualDisplay?.release()
+                  reader?.close()
+                  projection?.let { p ->
+                      projectionCallback?.let { p.unregisterCallback(it) }
+                      p.stop()
+                  }
+                  projection = null
+                  tts?.shutdown()
+                  recognizer.close()
+                  io.shutdown()
+                  super.onDestroy()
+              }
+
+              /** စာရှည်ရင် ဖန်သားပြင် ၄၀% အထိပဲ ကြီးပြီး scroll လုပ်လို့ရတဲ့ ScrollView */
+              private class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) :
+                  ScrollView(context) {
+                  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                      super.onMeasure(
+                          widthMeasureSpec,
+                          MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+                      )
+                  }
+              }
+          }
+          __END_OF_FILE_6__
+          mkdir -p 'app/src/main/java/com/example/taptranslatemm'
+          cat > 'app/src/main/java/com/example/taptranslatemm/Translator.kt' <<'__END_OF_FILE_7__'
+          package com.example.taptranslatemm
+
+          import org.json.JSONArray
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+
+          /**
+           * စာကို မြန်မာလို ဘာသာပြန်သည် (ဘာသာစကား အလိုအလျောက် သိသည်)။
+           *
+           * မှတ်ချက် - ML Kit ရဲ့ ဖုန်းထဲက ဘာသာပြန်စနစ်မှာ မြန်မာဘာသာ မပါလို့
+           * Google Translate ရဲ့ အတည်မပြုထားတဲ့ (unofficial) endpoint ကို သုံးထားတယ်။
+           * ဒါကို Google က ပြောင်းလဲ/ပိတ်နိုင်ပါတယ်။ ပိုတည်ငြိမ်ချင်ရင် Google Cloud Translation API
+           * (API key နဲ့) နဲ့ ဒီ function ကို အစားထိုးပါ။
+           */
+          object Translator {
+
+              fun toBurmese(text: String): String {
+                  val q = URLEncoder.encode(text.take(1800), "UTF-8")
+                  val url = URL(
+                      "https://translate.googleapis.com/translate_a/single" +
+                          "?client=gtx&sl=auto&tl=my&dt=t&q=$q"
+                  )
+                  val conn = url.openConnection() as HttpURLConnection
+                  conn.connectTimeout = 8000
+                  conn.readTimeout = 10000
+                  conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                  try {
+                      val body = conn.inputStream.bufferedReader().use { it.readText() }
+                      val segments = JSONArray(body).getJSONArray(0)
+                      val sb = StringBuilder()
+                      for (i in 0 until segments.length()) {
+                          val seg = segments.optJSONArray(i) ?: continue
+                          sb.append(seg.optString(0, ""))
+                      }
+                      return sb.toString().trim()
+                  } finally {
+                      conn.disconnect()
+                  }
+              }
+          }
+          __END_OF_FILE_7__
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+
+      - name: Build debug APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TapTranslateMM-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
